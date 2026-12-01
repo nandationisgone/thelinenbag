@@ -1,19 +1,20 @@
-// === 1. CONFIGURE THIS TO MATCH YOUR SANITY PROJECT ===
+// === SANITY CONFIG ===
 const SANITY = {
   projectId: "kx2ns97o",
   dataset: "production",
-  apiVersion: "v2025-02-19",
+  apiVersion: "v2024-01-01",
 };
 
-// Adjust field names below if your Sanity schema uses different ones
-const GROQ_QUERY = `*[_type == "product"] | order(_createdAt desc) {
+const GROQ_QUERY = `*[_type == "purse"] | order(sold asc, _createdAt desc) {
   _id,
   title,
+  "slug": slug.current,
   price,
+  listingType,
+  sold,
   description,
-  "type": coalesce(type, kind, "one-of-a-kind"),
-  "sold": coalesce(sold, false),
-  "imageUrl": coalesce(image.asset->url, images[0].asset->url)
+  dimensions,
+  "images": images[].asset->url
 }`;
 
 const FREE_SHIPPING_THRESHOLD = 150;
@@ -22,8 +23,19 @@ const FREE_SHIPPING_THRESHOLD = 150;
 let products = [];
 let activeFilter = "all";
 let hideSold = false;
-let cart = JSON.parse(localStorage.getItem("linenbag_cart") || "[]");
 let activeModalProduct = null;
+
+// Normalize any items saved from the old app.js (_id / qty)
+let cart = JSON.parse(localStorage.getItem("linenbag_cart") || "[]")
+  .map((item) => ({
+    id: item.id || item._id,
+    title: item.title,
+    price: Number(item.price || 0),
+    listingType: item.listingType || item.type || "one-of-a-kind",
+    image: item.image || "",
+    qty: Number(item.qty || item.quantity || 1),
+  }))
+  .filter((item) => item.id);
 
 // === DOM ===
 const grid = document.getElementById("productGrid");
@@ -42,17 +54,11 @@ const toastEl = document.getElementById("toast");
 // === HELPERS ===
 const formatPrice = (n) => `$${Number(n || 0).toFixed(2)}`;
 
-function normalizeType(raw) {
-  const s = String(raw || "").toLowerCase();
-  if (s.includes("made") || s.includes("order")) return "made-to-order";
-  return "one-of-a-kind";
-}
-
 function showToast(msg) {
   toastEl.textContent = msg;
   toastEl.classList.add("show");
   clearTimeout(showToast._t);
-  showToast._t = setTimeout(() => toastEl.classList.remove("show"), 2200);
+  showToast._t = setTimeout(() => toastEl.classList.remove("show"), 2600);
 }
 
 function saveCart() {
@@ -61,11 +67,6 @@ function saveCart() {
 
 // === FETCH FROM SANITY ===
 async function loadProducts() {
-  if (SANITY.projectId === "YOUR_SANITY_PROJECT_ID") {
-    grid.innerHTML = `<p class="grid-status">Add your Sanity <code>projectId</code> in <code>site/app.js</code> to load your purses.</p>`;
-    return;
-  }
-
   const url = new URL(
     `https://${SANITY.projectId}.apicdn.sanity.io/${SANITY.apiVersion}/data/query/${SANITY.dataset}`
   );
@@ -76,29 +77,34 @@ async function loadProducts() {
     if (!res.ok) throw new Error(`Sanity HTTP ${res.status}`);
     const data = await res.json();
 
-    products = (data.result || []).map((p) => ({
-      id: p._id,
-      title: p.title || "Untitled Purse",
-      price: Number(p.price || 0),
-      description: p.description || "Handmade natural linen purse crafted in small batches.",
-      type: normalizeType(p.type),
-      sold: Boolean(p.sold),
-      image: p.imageUrl
-        ? `${p.imageUrl}?w=900&auto=format`
-        : "https://placehold.co/800x1000/ede7dc/6e655c?text=The+Linen+Bag",
-    }));
+    products = (data.result || []).map((p) => {
+      const imgs = Array.isArray(p.images) ? p.images.filter(Boolean) : [];
+      return {
+        id: p._id,
+        title: p.title || "Untitled Purse",
+        price: Number(p.price || 0),
+        description: p.description || "",
+        dimensions: p.dimensions || "",
+        listingType: p.listingType || "one-of-a-kind",
+        sold: Boolean(p.sold),
+        images: imgs,
+        image: imgs[0]
+          ? `${imgs[0]}?w=900&auto=format`
+          : "https://placehold.co/800x1000/ede7dc/6e655c?text=The+Linen+Bag",
+      };
+    });
 
     renderGrid();
   } catch (err) {
     console.error("Failed to load Sanity products:", err);
-    grid.innerHTML = `<p class="grid-status">Couldn't load the collection. Check your Sanity projectId and CORS settings.</p>`;
+    grid.innerHTML = `<p class="grid-status">Couldn't load the collection. Check your Sanity CORS settings for this URL.</p>`;
   }
 }
 
 // === RENDER CATALOG ===
 function renderGrid() {
   const filtered = products.filter((p) => {
-    if (activeFilter !== "all" && p.type !== activeFilter) return false;
+    if (activeFilter !== "all" && p.listingType !== activeFilter) return false;
     if (hideSold && p.sold) return false;
     return true;
   });
@@ -112,7 +118,7 @@ function renderGrid() {
     .map((p) => {
       const badgeLabel = p.sold
         ? "Sold"
-        : p.type === "one-of-a-kind"
+        : p.listingType === "one-of-a-kind"
         ? "One-of-a-Kind"
         : "Made to Order";
 
@@ -148,20 +154,24 @@ function openModal(productId) {
   document.getElementById("modalImg").alt = p.title;
   document.getElementById("modalTitle").textContent = p.title;
   document.getElementById("modalPrice").textContent = formatPrice(p.price);
-  document.getElementById("modalDesc").textContent = p.description;
+  document.getElementById("modalDesc").textContent =
+    p.description || "Handmade natural linen purse crafted in small batches.";
 
   const badge = document.getElementById("modalBadge");
   badge.textContent = p.sold
     ? "Sold"
-    : p.type === "one-of-a-kind"
+    : p.listingType === "one-of-a-kind"
     ? "One-of-a-Kind"
     : "Made to Order";
   badge.className = `badge ${p.sold ? "sold" : ""}`;
 
-  document.getElementById("modalMeta").textContent =
-    p.type === "one-of-a-kind"
-      ? "Only 1 available — ready to ship within 2 business days."
+  const shippingNote =
+    p.listingType === "one-of-a-kind"
+      ? "Only 1 available — ready to ship."
       : "Sewn to order — ships within 7–10 business days.";
+  document.getElementById("modalMeta").textContent = p.dimensions
+    ? `Dimensions: ${p.dimensions} · ${shippingNote}`
+    : shippingNote;
 
   const addBtn = document.getElementById("modalAddBtn");
   addBtn.disabled = p.sold;
@@ -183,20 +193,20 @@ function addToCart(productId) {
 
   const existing = cart.find((item) => item.id === p.id);
   if (existing) {
-    if (p.type === "one-of-a-kind") {
+    if (p.listingType === "one-of-a-kind") {
       showToast("Only 1 available for one-of-a-kind pieces.");
       openBag();
       return;
     }
-    existing.quantity += 1;
+    existing.qty += 1;
   } else {
     cart.push({
       id: p.id,
       title: p.title,
       price: p.price,
-      type: p.type,
-      image: p.image,
-      quantity: 1,
+      listingType: p.listingType,
+      image: p.images[0] ? `${p.images[0]}?w=200&auto=format` : p.image,
+      qty: 1,
     });
   }
 
@@ -209,13 +219,13 @@ function updateQty(productId, delta) {
   const item = cart.find((i) => i.id === productId);
   if (!item) return;
 
-  if (delta > 0 && item.type === "one-of-a-kind") {
+  if (delta > 0 && item.listingType === "one-of-a-kind") {
     showToast("One-of-a-kind pieces are limited to 1.");
     return;
   }
 
-  item.quantity += delta;
-  if (item.quantity <= 0) {
+  item.qty += delta;
+  if (item.qty <= 0) {
     cart = cart.filter((i) => i.id !== productId);
   }
   saveCart();
@@ -229,8 +239,8 @@ function removeFromCart(productId) {
 }
 
 function renderBag() {
-  const totalQty = cart.reduce((sum, i) => sum + i.quantity, 0);
-  const subtotal = cart.reduce((sum, i) => sum + i.price * i.quantity, 0);
+  const totalQty = cart.reduce((sum, i) => sum + i.qty, 0);
+  const subtotal = cart.reduce((sum, i) => sum + i.price * i.qty, 0);
 
   bagCount.textContent = totalQty;
   bagSubtotalEl.textContent = formatPrice(subtotal);
@@ -257,13 +267,15 @@ function renderBag() {
         <div>
           <p class="bag-item-title">${item.title}</p>
           <p class="bag-item-meta">${formatPrice(item.price)} · ${
-            item.type === "one-of-a-kind" ? "One-of-a-Kind" : "Made to Order"
+            item.listingType === "one-of-a-kind" ? "One-of-a-Kind" : "Made to Order"
           }</p>
           <div class="bag-qty-row">
             <div class="qty-stepper">
               <button type="button" data-qty="${item.id}" data-delta="-1" aria-label="Decrease quantity">−</button>
-              <span>${item.quantity}</span>
-              <button type="button" data-qty="${item.id}" data-delta="1" aria-label="Increase quantity">+</button>
+              <span>${item.qty}</span>
+              <button type="button" data-qty="${item.id}" data-delta="1" ${
+                item.listingType === "one-of-a-kind" ? "disabled" : ""
+              } aria-label="Increase quantity">+</button>
             </div>
             <button type="button" class="remove-link" data-remove="${item.id}">Remove</button>
           </div>
@@ -286,7 +298,7 @@ function closeBag() {
   bagDrawer.setAttribute("aria-hidden", "true");
 }
 
-// === STRIPE CHECKOUT VIA CLOUDFLARE FUNCTION ===
+// === STRIPE CHECKOUT ===
 async function handleCheckout() {
   if (!cart.length) return;
   checkoutError.textContent = "";
@@ -294,17 +306,11 @@ async function handleCheckout() {
   checkoutBtn.textContent = "Redirecting to Stripe...";
 
   try {
-    // Check that this payload shape matches what functions/api/checkout.js reads
     const res = await fetch("/api/checkout", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        items: cart.map((i) => ({
-          id: i.id,
-          title: i.title,
-          price: i.price,
-          quantity: i.quantity,
-        })),
+        items: cart.map((i) => ({ id: i.id, qty: i.qty })),
       }),
     });
 
@@ -370,6 +376,15 @@ document.getElementById("openBagBtn").addEventListener("click", openBag);
 document.getElementById("closeBagBtn").addEventListener("click", closeBag);
 bagBackdrop.addEventListener("click", closeBag);
 checkoutBtn.addEventListener("click", handleCheckout);
+
+// === HANDLE STRIPE SUCCESS REDIRECT ===
+const params = new URLSearchParams(window.location.search);
+if (params.get("checkout") === "success") {
+  cart = [];
+  saveCart();
+  showToast("Thank you for your order! Check your email for confirmation.");
+  window.history.replaceState({}, "", window.location.pathname);
+}
 
 // === INIT ===
 renderBag();
