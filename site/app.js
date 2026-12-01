@@ -1,6 +1,6 @@
 // === 1. CONFIGURE THIS TO MATCH YOUR SANITY PROJECT ===
 const SANITY = {
-  projectId: "YOUR_SANITY_PROJECT_ID", // <-- paste your Sanity projectId here
+  projectId: "kx2ns97o",
   dataset: "production",
   apiVersion: "v2025-02-19",
 };
